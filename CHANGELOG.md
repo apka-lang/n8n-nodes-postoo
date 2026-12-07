@@ -2,6 +2,10 @@
 
 All notable changes to this package are documented here.
 
+## [0.3.0]
+
+- Expose Allow Processing for Instagram image publication and retain container and retry details from Postoo.
+
 ## [0.2.1]
 
 - Remove unused declarative request defaults from the programmatic Postoo node.

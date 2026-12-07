@@ -632,3 +632,56 @@ test('routes a wrapped n8n HTTP rejection to the error output without losing dia
 	});
 	assert.deepEqual(item.error.context.data.providerError, providerError);
 });
+
+test('opts an Instagram image into processing and returns its operation and container IDs', async () => {
+	const request = async (_credential, options) => {
+		assert.equal(options.body.allowProcessing, true);
+		assert.equal(options.headers['Idempotency-Key'], 'stable-instagram-key');
+		return {
+			data: {
+				status: 'processing',
+				externalPostId: null,
+				publishId: 'pub-image',
+				creationId: '1234',
+				retryAfter: 60,
+				platform: 'instagram',
+			},
+		};
+	};
+	const context = createNodeContext(
+		{
+			resource: 'post',
+			operation: 'publish',
+			socialAccountId: 'ig',
+			content: 'Caption',
+			mediaUrl: 'https://example.test/card.png',
+			allowProcessing: true,
+			idempotencyKey: 'stable-instagram-key',
+		},
+		request,
+	);
+	const [[item]] = await new Postoo().execute.call(context);
+	assert.deepEqual(item.json, {
+		status: 'processing',
+		externalPostId: null,
+		publishId: 'pub-image',
+		creationId: '1234',
+		retryAfter: 60,
+		platform: 'instagram',
+	});
+	assert.deepEqual(
+		getPostooErrorDetails({
+			error: {
+				code: 'media_not_ready_timeout',
+				requestId: 'req',
+				details: { publishId: 'pub-image', creationId: '1234' },
+			},
+		}),
+		{
+			code: 'media_not_ready_timeout',
+			requestId: 'req',
+			publishId: 'pub-image',
+			creationId: '1234',
+		},
+	);
+});

@@ -21,11 +21,19 @@ interface PostooAccount {
 }
 
 type PostooPublishData =
-	| { status: 'processing'; externalPostId: null; publishId: string; platform: string }
+	| {
+			status: 'processing';
+			externalPostId: null;
+			publishId: string;
+			platform: string;
+			creationId?: string;
+			retryAfter?: number;
+	  }
 	| {
 			status: 'published' | 'scheduled';
 			externalPostId: string;
 			publishId?: string;
+			creationId?: string;
 			platform: string;
 	  };
 
@@ -42,6 +50,8 @@ export interface PostooErrorDetails {
 	providerError?: IDataObject;
 	publishRequestId?: string;
 	publishId?: string;
+	creationId?: string;
+	containerStatus?: string;
 }
 
 export const POSTOO_ERROR_MESSAGES: Record<string, string> = {
@@ -52,6 +62,8 @@ export const POSTOO_ERROR_MESSAGES: Record<string, string> = {
 	account_disconnected: 'The selected social account is disconnected. Reconnect it in Postoo.',
 	idempotency_key_conflict: 'This idempotency key was already used with different post data.',
 	publish_in_progress: 'A publish request using this idempotency key is still in progress.',
+	media_not_ready_timeout:
+		'Instagram is still preparing the image. Resume with the same idempotency key.',
 	not_found: 'The publish operation was not found.',
 	invalid_request:
 		'Postoo rejected the publish settings. Check the media, account, and idempotency key.',
@@ -89,6 +101,12 @@ function parseErrorEnvelope(value: unknown): PostooErrorDetails | undefined {
 		code: error.code,
 		...(providerError ? { providerError } : {}),
 		...(typeof errorDetails?.publishId === 'string' ? { publishId: errorDetails.publishId } : {}),
+		...(typeof errorDetails?.creationId === 'string'
+			? { creationId: errorDetails.creationId }
+			: {}),
+		...(typeof errorDetails?.containerStatus === 'string'
+			? { containerStatus: errorDetails.containerStatus }
+			: {}),
 		...(typeof errorDetails?.publishRequestId === 'string'
 			? { publishRequestId: errorDetails.publishRequestId }
 			: {}),
@@ -141,6 +159,8 @@ function resolvePostooErrorDetails(
 		...(details?.providerError ? { providerError: details.providerError } : {}),
 		...(details?.publishRequestId ? { publishRequestId: details.publishRequestId } : {}),
 		...(details?.publishId ? { publishId: details.publishId } : {}),
+		...(details?.creationId ? { creationId: details.creationId } : {}),
+		...(details?.containerStatus ? { containerStatus: details.containerStatus } : {}),
 	};
 }
 
@@ -149,8 +169,16 @@ function parsePublishResponse(value: unknown): PostooPublishData | undefined {
 	if (!data || typeof data.platform !== 'string' || !data.platform.trim()) return;
 	const publishId =
 		typeof data.publishId === 'string' && data.publishId.trim() ? data.publishId : undefined;
+	const creationId = typeof data.creationId === 'string' ? { creationId: data.creationId } : {};
 	if (data.status === 'processing' && data.externalPostId === null && publishId) {
-		return { status: data.status, platform: data.platform, externalPostId: null, publishId };
+		return {
+			status: data.status,
+			platform: data.platform,
+			externalPostId: null,
+			publishId,
+			...creationId,
+			...(typeof data.retryAfter === 'number' ? { retryAfter: data.retryAfter } : {}),
+		};
 	}
 	if (
 		(data.status === 'published' || data.status === 'scheduled') &&
@@ -162,6 +190,7 @@ function parsePublishResponse(value: unknown): PostooPublishData | undefined {
 			platform: data.platform,
 			externalPostId: data.externalPostId,
 			...(publishId ? { publishId } : {}),
+			...creationId,
 		};
 	}
 	return undefined;
@@ -200,6 +229,8 @@ function createPostooApiError(
 			...(details?.providerError ? { providerError: details.providerError } : {}),
 			...(details?.publishRequestId ? { publishRequestId: details.publishRequestId } : {}),
 			...(details?.publishId ? { publishId: details.publishId } : {}),
+			...(details?.creationId ? { creationId: details.creationId } : {}),
+			...(details?.containerStatus ? { containerStatus: details.containerStatus } : {}),
 		} as JsonObject,
 		{
 			message,
@@ -207,7 +238,8 @@ function createPostooApiError(
 			...(itemIndex === undefined ? {} : { itemIndex }),
 		},
 	);
-	if (details?.providerError) apiError.context.data = { ...details };
+	if (details?.providerError || details?.creationId || details?.publishId)
+		apiError.context.data = { ...details };
 	return apiError;
 }
 
@@ -310,6 +342,17 @@ export class Postoo implements INodeType {
 				],
 				displayOptions: { show: { resource: ['post'], operation: ['publish'] } },
 				description: 'Select Reel for a Facebook Page or Instagram Reel',
+			},
+			{
+				displayName: 'Allow Processing',
+				name: 'allowProcessing',
+				type: 'boolean',
+				default: false,
+				displayOptions: {
+					show: { resource: ['post'], operation: ['publish'], mediaType: ['image'] },
+				},
+				description:
+					'Whether an Instagram image can return processing before publication completes; requires an idempotency key',
 			},
 			{
 				displayName: 'Media URL',
@@ -427,6 +470,9 @@ export class Postoo implements INodeType {
 					const mediaUrl = this.getNodeParameter('mediaUrl', itemIndex, '') as string;
 					const idempotencyKey = this.getNodeParameter('idempotencyKey', itemIndex, '') as string;
 					const mediaType = this.getNodeParameter('mediaType', itemIndex, 'image') as string;
+					const allowProcessing =
+						mediaType === 'image' &&
+						this.getNodeParameter('allowProcessing', itemIndex, false) === true;
 
 					const body: Record<string, unknown> = {
 						socialAccountId,
@@ -437,6 +483,7 @@ export class Postoo implements INodeType {
 					}
 
 					if (mediaType !== 'image') body.mediaType = mediaType;
+					if (allowProcessing) body.allowProcessing = true;
 
 					const headers: Record<string, string> = {};
 					if (idempotencyKey.trim()) {
@@ -536,6 +583,8 @@ export class Postoo implements INodeType {
 							...(details?.providerError ? { providerError: details.providerError } : {}),
 							...(details?.publishRequestId ? { publishRequestId: details.publishRequestId } : {}),
 							...(details?.publishId ? { publishId: details.publishId } : {}),
+							...(details?.creationId ? { creationId: details.creationId } : {}),
+							...(details?.containerStatus ? { containerStatus: details.containerStatus } : {}),
 						},
 						pairedItem: { item: itemIndex },
 						...(this.getNode().onError === 'continueErrorOutput' ? { error: apiError } : {}),
