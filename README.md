@@ -34,6 +34,7 @@ Publishes one post to one connected social account using `POST /publish`.
 - **Media Type**: Defaults to Image. Select Reel for a Facebook Page or Instagram Reel on a compatible Postoo server.
 - **Media URL**: Optional public image URL. Reels require a direct public HTTPS MP4 URL.
 - **Idempotency Key**: A stable 8 to 128 character key, required for Reels. Use a key derived from the source record and destination. Replay protection requires a compatible Postoo server.
+- **Allow Processing**: Optional for Instagram images on a compatible Postoo server. Requires an idempotency key and lets the node return `processing` after the initial wait.
 
 Keep n8n's **Retry On Fail** setting disabled for this operation. The node refuses to start a publish while that setting is enabled because an automatic retry after an ambiguous provider outcome can create a duplicate post.
 
@@ -41,11 +42,11 @@ For the same reason, publishing is blocked when the node runs as an AI Agent too
 
 When the node receives multiple input items, set **On Error** to continue with per-item output. The node blocks a multi-item publish otherwise: if a later item failed, n8n could discard an earlier successful result and a rerun could publish that earlier item twice.
 
-The operation returns the platform and publication status. A confirmed post has an `externalPostId`. A Reel still processing has `status: "processing"`, `publishId` and `externalPostId: null`.
+The operation returns the platform and publication status. A confirmed post has an `externalPostId`. A pending Reel or opted-in Instagram image has `status: "processing"`, `publishId` and `externalPostId: null`. For an Instagram image, wait `retryAfter` seconds, then run **Publish** again with the same account, caption, URL and idempotency key. The server reuses the saved container and includes its `creationId` once available.
 
 ### Post → Get Publish Status
 
-Pass the `publishId` to check a Reel with `GET /publish/{publishId}`. Wait until the result is `published` with an external post ID before recording the destination as posted.
+Pass the `publishId` to read the stored state of a Reel or an Instagram image. This operation does not advance an Instagram image. Record the destination as posted when the result is `published` and has an external post ID.
 
 ### Account → List
 
